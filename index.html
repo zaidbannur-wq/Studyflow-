@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>StudyFlow</title>
+<meta name="claude:search" content="StudyFlow is a study planner for school students with a daily and weekly timetable, alarms, homework, goals, exam revision plans, a focus timer, notes, streaks and progress, in light and dark mode.">
+<style>
+:root{color-scheme:light;--bg:#f4f3ff;--card:#fff;--ink:#1d1a45;--dim:#666389;--line:#e2dff7;--p:#6a3df0;--b:#2b6fe8;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#100e26;--card:#1b1839;--ink:#efeeff;--dim:#a8a5cc;--line:#322e5c}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#100e26;--card:#1b1839;--ink:#efeeff;--dim:#a8a5cc;--line:#322e5c}
+*{box-sizing:border-box;margin:0}
+body{font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+nav{display:flex;flex-wrap:wrap;gap:6px;padding:12px;background:var(--card);border-bottom:1px solid var(--line)}
+main{padding:14px;max-width:860px;margin:auto}
+button,input,select,textarea{font:inherit;border-radius:10px;border:1px solid var(--line);padding:8px 12px;background:var(--card);color:var(--ink);max-width:100%}
+button{cursor:pointer;background:var(--p);color:#fff;border:0}
+nav button{background:none;color:var(--ink)}nav button.on{background:var(--p);color:#fff}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:12px}
+.hero{background:linear-gradient(120deg,var(--p),var(--b));color:#fff;border:0}
+.row{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.row span{flex:1;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.x{background:none;color:var(--dim)}small{color:var(--dim)}
+form{display:flex;flex-wrap:wrap;gap:8px}form input,form select{flex:1;min-width:130px}textarea{width:100%;min-height:90px}
+h2{font-size:16px;margin-bottom:8px}.num{font-size:30px;font-weight:700;color:var(--p)}
+.bar{height:10px;background:var(--line);border-radius:9px;overflow:hidden;margin-bottom:8px}.bar i{display:block;height:100%;background:var(--b)}
+#alert{position:sticky;top:env(safe-area-inset-top,0px);background:#ffd75e;color:#221a00;padding:12px}
+</style>
+</head>
+<body>
+<nav id="nav"></nav>
+<div id="alert" role="alert" hidden></div>
+<main id="main"></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script>
+const $=s=>document.querySelector(s);
+const subs=['Maths','Science','English','Hindi','Social studies','Other'];
+const days=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const quotes=['Small steps every day add up.','Start now, improve as you go.','Mistakes help you learn.','Rest well, then study well.','Finish one thing at a time.','Practice makes progress.','Ask when you do not understand.'];
+const iso=(d=new Date())=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const plus=(s,n)=>{const d=new Date(s+'T12:00');d.setDate(d.getDate()+n);return iso(d)};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+let items={},db=null,base='',page='Home',edit=null,status='Loading your data…',ready=false;
+const list=k=>Object.values(items).filter(x=>x.k==k);
+const local=()=>{try{localStorage.setItem('sf2',JSON.stringify(items))}catch(e){}};
+const fail=()=>{status='Could not save to the database. Check your connection or access.';render()};
+function put(o){o.id=o.id||'i'+Date.now()+Math.random().toString(36).slice(2,6);items[o.id]=o;if(db)db.doc(base+o.id).set({...o}).catch(fail);else local();render()}
+function drop(id){delete items[id];if(db)db.doc(base+id).delete().catch(fail);else local();render()}
+const studied=()=>{const id='day-'+iso();if(!items[id])put({id,k:'day',d:iso(),m:{}});return items[id]};
+function streak(){let d=iso(),n=0;if(!items['day-'+d])d=plus(d,-1);while(items['day-'+d]){n++;d=plus(d,-1)}return n}
+const del=x=>`<button class="x" data-del="${esc(x.id)}" aria-label="Delete">✕</button>`;
+const check=(x,label)=>`<div class="row"><input type="checkbox" data-check="${esc(x.id)}" ${x.done?'checked':''} aria-label="Done"><span>${label}</span>${del(x)}</div>`;
+const card=(h,body,empty)=>`<div class="card"><h2>${h}</h2>${body||'<small>'+(empty||'Nothing yet.')+'</small>'}</div>`;
+const form=(k,fields,btn='Add')=>`<form class="card" data-k="${k}">${fields}<button>${btn}</button></form>`;
+const inp=(n,type,ph,v='')=>`<input name="${n}" type="${type}" placeholder="${ph}" aria-label="${ph}" value="${esc(v)}" required>`;
+const subSel=`<select name="s" aria-label="Subject">${subs.map(s=>`<option>${s}</option>`).join('')}</select>`;
+const daySel=()=>`<select name="day" aria-label="Day">${days.map((d,i)=>`<option value="${i}" ${i==new Date().getDay()?'selected':''}>${d}</option>`).join('')}</select>`;
+const byTime=a=>a.sort((a,b)=>a.time.localeCompare(b.time));
+const slots=d=>byTime(list('slot').filter(x=>x.day==d)).map(x=>`<div class="row"><b>${esc(x.time)}</b><span>${esc(x.t)}</span>${del(x)}</div>`).join('');
+const task=x=>check(x,`${esc(x.t)}<br><small>${esc(x.s)}, due ${esc(x.d)}${!x.done&&x.d<iso()?' (late)':''}</small>`);
+const left=d=>Math.round((new Date(d+'T12:00')-new Date(iso()+'T12:00'))/864e5);
+const goals=()=>list('goal').filter(x=>x.d==iso()).map(x=>check(x,esc(x.t))).join('');
+const pages={
+Home:()=>`<div class="card hero"><h1>StudyFlow</h1><p>${quotes[new Date().getDate()%7]}</p></div>
+<div class="card"><div class="num">${streak()} day streak</div>${list('task').filter(x=>!x.done).length} homework tasks left</div>
+${card('Today’s timetable',slots(new Date().getDay()),'Add classes in Timetable.')}
+${card('Upcoming tests',list('exam').filter(x=>left(x.d)>=0).sort((a,b)=>a.d.localeCompare(b.d)).map(x=>`<div class="row"><span>${esc(x.t)}</span><b>${left(x.d)} days</b></div>`).join(''))}
+${card('Today’s goals',goals(),'Set a goal below.')}${form('goal',inp('t','text','A goal for today'))}`,
+Timetable:()=>form('slot',daySel()+inp('time','time','Time')+inp('t','text','School, tuition, madrasa, study'))+days.map((d,i)=>card(d,slots(i),'Free')).join(''),
+Alarms:()=>form('alarm',inp('time','time','Alarm time')+inp('t','text','Reminder'))+card('Daily alarms',byTime(list('alarm')).map(x=>`<div class="row"><b>${esc(x.time)}</b><span>${esc(x.t)}</span>${del(x)}</div>`).join(''))+'<p><small>Alarms ring only while this page is open. For wake-up alarms use your phone’s clock.</small></p>',
+Homework:()=>form('task',inp('t','text','Homework')+subSel+inp('d','date','Due date'))+subs.map(s=>{const a=list('task').filter(x=>x.s==s).sort((a,b)=>a.d.localeCompare(b.d));return a.length?card(s,a.map(task).join('')):''}).join(''),
+Exams:()=>form('exam',inp('t','text','Test or exam')+inp('d','date','Date'))+list('exam').sort((a,b)=>a.d.localeCompare(b.d)).map(x=>card(esc(x.t)+' • '+esc(x.d)+' '+del(x),[[7,'Read all chapters'],[4,'Practise questions'],[2,'Revise weak topics'],[1,'Quick review and sleep early']].map(([n,w])=>{const d=plus(x.d,-n);return d>=iso()?`<div class="row"><b>${d}</b><span>${w}</span></div>`:''}).join(''),'No revision days left.')).join(''),
+Timer:()=>`<div class="card"><select id="sub" aria-label="Subject">${subs.map(s=>`<option>${s}</option>`).join('')}</select> <select id="len" aria-label="Minutes"><option>25</option><option>45</option><option>5</option></select> minutes<div class="num" id="clock" role="timer"></div><button id="go">Start or stop</button></div>`,
+Notes:()=>{const e=items[edit]||{};return form('note',inp('t','text','Title',e.t)+`<textarea name="body" placeholder="Note" aria-label="Note" required>${esc(e.body)}</textarea>`,e.id?'Save changes':'Save note')+list('note').map(x=>card(esc(x.t),`<div class="row"><span>${esc(x.body)}</span><button data-edit="${esc(x.id)}">Edit</button>${del(x)}</div>`)).join('')},
+Progress:()=>{const week=[...Array(7)].map((_,i)=>plus(iso(),i-6)),m=d=>Object.values(items['day-'+d]?.m||{}).reduce((a,b)=>a+b,0),max=Math.max(1,...week.map(m)),t=list('task'),n=t.filter(x=>x.done).length;return card('Report',`Streak: ${streak()} days<br>Homework done: ${n} of ${t.length}`)+card('Focus minutes, last 7 days',week.map(d=>`${d}: ${m(d)}<div class="bar"><i style="width:${m(d)/max*100}%"></i></div>`).join(''))}
+};
+const pick=(n,a)=>`<select name="${n}" aria-label="Chapter">${a.map(x=>`<option>${esc(x)}</option>`).join('')}</select>`;
+const chapNames=()=>{const a=list('chap').map(x=>x.s+': '+x.t);return a.length?a:['General']};
+const qrow=x=>`<div class="row"><span><b>${esc(x.q)}</b><br>${esc(x.a)}<br><small>${esc(x.c)}</small></span><button data-hard="${esc(x.id)}" aria-label="Mark difficult">${x.hard?'★':'☆'}</button>${del(x)}</div>`;
+let fi=0,flip=false,quiz=null;
+pages.Chapters=()=>form('sub',inp('t','text','New subject'),'Add subject')+form('chap',subSel+inp('t','text','Chapter name'),'Add chapter')+subs.map(s=>{const a=list('chap').filter(x=>x.s==s);return a.length?card(esc(s),a.map(x=>check(x,esc(x.t))).join('')):''}).join('')+card('My subjects',list('sub').map(x=>`<div class="row"><span>${esc(x.t)}</span>${del(x)}</div>`).join(''));
+pages.Questions=()=>form('qa',pick('c',chapNames())+inp('q','text','Question')+inp('a','text','Answer'),'Save question')+card('Saved questions',list('qa').map(qrow).join(''));
+pages['Remember Me']=()=>card('Difficult questions',list('qa').filter(x=>x.hard).map(qrow).join(''),'Tap ☆ on a question to add it.')+card('Wrong answers to revise',list('qa').filter(x=>x.wrong).map(qrow).join(''),'No wrong answers.');
+pages.Flashcards=()=>{const a=list('qa');if(!a.length)return card('Flashcards','','Save some questions first.');const x=a[fi%a.length];return `<div class="card" style="min-height:180px;text-align:center"><small>${flip?'Answer':'Question'}</small><h2>${esc(flip?x.a:x.q)}</h2></div><button data-card="flip">Flip</button> <button data-card="next">Next</button>`};
+pages.Quiz=()=>{if(!quiz)return card('Practice quiz',new Set(list('qa').map(x=>x.a)).size>1?'<button data-quiz="all">Start quiz</button> <button data-quiz="wrong">Retry wrong answers</button>':'','Save at least two questions with different answers.');
+ if(quiz.i>=quiz.q.length)return card('Result',`<div class="num">${quiz.score} / ${quiz.q.length}</div><button data-quiz="close">Done</button>`);
+ const x=quiz.q[quiz.i];return card(esc(x.q),x.o.map((o,i)=>`<p><button data-ans="${i}" ${quiz.said?'disabled':''}>${esc(o)}</button></p>`).join('')+(quiz.said?`<p>${quiz.said}</p><button data-quiz="next">Next</button>`:''))};
+const shuffle=a=>a.sort(()=>Math.random()-.5);
+const home=pages.Home;
+pages.Home=()=>{const c=list('chap'),n=c.filter(x=>x.done).length,p=c.length?Math.round(n/c.length*100):0;return home()+card('Exam preparation: '+p+'%',`<div class="bar"><i style="width:${p}%"></i></div>${n} of ${c.length} chapters done<br>Revise today: ${list('qa').filter(x=>x.hard||x.wrong).length} questions`)};
+const idb=()=>new Promise((ok,no)=>{const r=indexedDB.open('sffiles',1);r.onupgradeneeded=()=>r.result.createObjectStore('f',{autoIncrement:true});r.onsuccess=()=>ok(r.result);r.onerror=no});
+const tx=async(mode,fn)=>{const d=await idb();return new Promise((ok,no)=>{const t=d.transaction('f',mode),r=fn(t.objectStore('f'));t.oncomplete=()=>ok(r.result);t.onerror=no})};
+const note=t=>ring(t);
+async function addFile(blob,name){const audio=blob.type.startsWith('audio/'),pdf=!audio&&(await blob.slice(0,5).text())=='%PDF-';if(!(audio||pdf)||blob.size>10e6)return note('Only PDF or audio files up to 10 MB');name=name.slice(0,100);try{await tx('readwrite',s=>s.add({blob,name}));showFiles()}catch(e){note('Could not save the file on this device')}}
+async function showFiles(){const box=$('#flist');if(!box)return;try{const keys=await tx('readonly',s=>s.getAllKeys()),vals=await tx('readonly',s=>s.getAll());box.innerHTML='';vals.forEach((f,i)=>{const d=document.createElement('div');d.className='card';d.innerHTML=`<div class="row"><span>${esc(f.name)}</span><button class="x" aria-label="Delete">✕</button></div>`;d.querySelector('button').onclick=async()=>{await tx('readwrite',s=>s.delete(keys[i]));showFiles()};
+ if(f.blob.type.startsWith('audio')){const a=document.createElement('audio');a.controls=true;a.src=URL.createObjectURL(f.blob);d.append(a)}else{const b=document.createElement('button');b.textContent='View PDF';b.onclick=()=>viewPdf(f.blob,d,b);d.append(b)}box.append(d)})}catch(e){box.textContent='File storage is not available in this browser.'}}
+async function viewPdf(blob,d,b){b.disabled=true;try{const pdf=await pdfjsLib.getDocument({data:await blob.arrayBuffer(),isEvalSupported:false}).promise;for(let n=1;n<=pdf.numPages;n++){const pg=await pdf.getPage(n),v=pg.getViewport({scale:1.3}),c=document.createElement('canvas');c.width=v.width;c.height=v.height;c.style.width='100%';d.append(c);await pg.render({canvasContext:c.getContext('2d'),viewport:v}).promise}}catch(e){note('Could not open this PDF')}}
+let rec=null;
+async function record(btn){if(rec){rec.stop();return}try{const st=await navigator.mediaDevices.getUserMedia({audio:true}),parts=[];rec=new MediaRecorder(st);rec.ondataavailable=e=>parts.push(e.data);rec.onstop=()=>{st.getTracks().forEach(t=>t.stop());addFile(new Blob(parts,{type:rec.mimeType}),'Voice note '+new Date().toLocaleString());rec=null;btn.textContent='Record voice note'};rec.start();btn.textContent='Stop and save'}catch(e){note('Microphone blocked. Use the audio upload instead.')}}
+pages.Files=()=>{setTimeout(showFiles);return `<div class="card"><p>PDF notes<br><input type="file" data-file accept="application/pdf"></p><p>Audio file<br><input type="file" data-file accept="audio/*"></p><button data-rec>Record voice note</button><br><small>Files stay on this device only.</small></div><div id="flist"></div>`};
+document.addEventListener('change',e=>{if('file' in e.target.dataset&&e.target.files[0]){const f=e.target.files[0];addFile(f,f.name);e.target.value=''}});
+document.addEventListener('click',e=>{const d=e.target.dataset;
+ if('rec' in d)return record(e.target);
+ if(d.hard)return put({...items[d.hard],hard:!items[d.hard].hard});
+ if(d.card){if(d.card=='flip')flip=!flip;else{fi++;flip=false}render()}
+ if(d.quiz){if(d.quiz=='close')quiz=null;else if(d.quiz=='next'){quiz.i++;quiz.said=''}else{const all=list('qa'),ans=[...new Set(all.map(x=>x.a))],q=shuffle(all.filter(x=>d.quiz=='all'||x.wrong)).map(x=>({id:x.id,q:x.q,a:x.a,o:shuffle([x.a,...shuffle(ans.filter(a=>a!=x.a)).slice(0,3)])}));if(!q.length)return note('No wrong answers to retry');quiz={q,i:0,score:0,said:''}}render()}
+ if(d.ans){const x=quiz.q[quiz.i],ok=x.o[d.ans]==x.a;if(ok)quiz.score++;quiz.said=ok?'Correct!':'Not quite. Answer: '+esc(x.a);if(items[x.id])put({...items[x.id],wrong:!ok});studied();render()}});
+const draw=render;
+render=function(){list('sub').forEach(x=>{if(!subs.includes(x.t))subs.push(x.t)});draw()};
+const KINDS=['task','slot','exam','note','goal','day','alarm','sub','chap','qa','rt','plan'];
+function clean(o){if(!o||!KINDS.includes(o.k)||!/^[\w-]{1,40}$/.test(o.id))return null;const r={id:o.id,k:o.k};
+ for(const f of ['s','t','q','a','c','body'])if(typeof o[f]=='string')r[f]=o[f].slice(0,2000);
+ if(/^\d{4}-\d\d-\d\d$/.test(o.d))r.d=o.d;
+ for(const f of ['time','from','to'])if(/^\d\d:\d\d$/.test(o[f]))r[f]=o[f];
+ if(/^([0-6]|all)$/.test(o.day))r.day=String(o.day);
+ for(const f of ['done','hard','wrong'])if(typeof o[f]=='boolean')r[f]=o[f];
+ if(o.k=='day'){r.m={};for(const [s,n] of Object.entries(o.m||{}).slice(0,50))if(Number.isFinite(n))r.m[s.slice(0,60)]=n}
+ const need={task:['t','s','d'],slot:['t','time','day'],exam:['t','d'],note:['t','body'],goal:['t','d'],day:['d'],alarm:['t','time'],sub:['t'],chap:['t','s'],qa:['q','a','c'],rt:['t','from','to','day'],plan:['t','d','time']}[o.k];
+ return need.every(f=>f in r)?r:null}
+const mins=t=>+t.slice(0,2)*60+ +t.slice(3);
+function free(d){const w=new Date(d+'T12:00').getDay(),busy=[];
+ list('rt').filter(x=>x.day=='all'||x.day==w).forEach(x=>{const a=mins(x.from),b=mins(x.to);b>a?busy.push([a,b]):busy.push([a,1440],[0,b])});
+ list('slot').filter(x=>x.day==w).forEach(x=>busy.push([mins(x.time),mins(x.time)+60]));
+ list('plan').filter(x=>x.d==d).forEach(x=>busy.push([mins(x.time),mins(x.time)+60]));
+ const now=new Date();for(let h=7;h<21;h++){const a=h*60;if(d==iso()&&a<=now.getHours()*60+now.getMinutes())continue;if(!busy.some(([x,y])=>a<y&&a+60>x))return String(h).padStart(2,'0')+':00'}return null}
+function schedule(names,last){let d=iso(),n=0;for(const t of names){let time=null;while(d<=last&&!(time=free(d)))d=plus(d,1);if(!time)break;put({k:'plan',t,d,time});n++;d=plus(d,1);if(d>last)d=iso()}ring(n+' of '+names.length+' study slots added')}
+const planRows=()=>list('plan').filter(x=>x.d>=iso()).sort((a,b)=>(a.d+a.time).localeCompare(b.d+b.time)).map(x=>check(x,`${esc(x.d)} ${esc(x.time)}<br>${esc(x.t)}`)).join('');
+pages.Routine=()=>{const sl=list('rt').filter(x=>x.t=='Sleep'&&(x.day=='all'||x.day==new Date().getDay())).reduce((n,x)=>n+(mins(x.to)-mins(x.from)+1440)%1440,0);
+ return form('rt',pick('t',['Sleep','School','Madrasa','Tuition','Other'])+`<select name="day" aria-label="Day"><option value="all">Every day</option>${days.map((d,i)=>`<option value="${i}">${d}</option>`).join('')}</select><label>From ${inp('from','time','From')}</label><label>To ${inp('to','time','To')}</label>`)+(sl&&sl<480?'<div class="card">⚠️ Less than 8 hours of sleep planned.</div>':'')+card('Daily routine',list('rt').map(x=>`<div class="row"><span>${esc(x.t)} (${x.day=='all'?'Every day':days[x.day]})<br>${esc(x.from)} – ${esc(x.to)}</span>${del(x)}</div>`).join(''))};
+pages.Plan=()=>{const ex=list('exam').filter(x=>x.d>iso());return `<div class="card"><h2>Exam study plan</h2>${ex.length?`<select id="pex" aria-label="Exam">${ex.map(x=>`<option value="${esc(x.id)}">${esc(x.t)}</option>`).join('')}</select> <select id="psub" aria-label="Subject">${subs.map(s=>`<option>${esc(s)}</option>`).join('')}</select> <button data-gen>Make plan</button>`:'<small>Add a future exam first.</small>'}</div><div class="card"><h2>Smart Catch-up</h2><button data-catch>Reschedule late homework</button></div>`+card('Study plan',planRows())};
+pages.Backup=()=>`<div class="card"><h2>Locked backup</h2><input id="bpw" type="password" placeholder="Backup password (8+ characters)" aria-label="Backup password"> <button data-export>Create locked backup</button><textarea id="bk" aria-label="Backup text" placeholder="Copy your backup from here, or paste it here to restore"></textarea><button data-import>Restore</button><br><small>PDFs and voice notes are not included.</small></div><div class="card"><h2>PIN lock (this device)</h2><input id="newpin" type="password" inputmode="numeric" maxlength="8" placeholder="New PIN" aria-label="New PIN"> <button data-setpin>Set PIN</button> <button data-locknow>Lock now</button> <button data-nopin>Remove PIN</button></div><div class="card"><h2>Delete everything</h2><button data-wipe>Delete all my data</button></div>`;
+const home2=pages.Home;
+pages.Home=()=>{const n=streak();return home2()+card('Badges',[3,7,14,30].filter(x=>n>=x).map(x=>'🏅 '+x+' days').join(' &nbsp; '),'Study 3 days in a row to earn a badge.')+card('Study plan today',list('plan').filter(x=>x.d==iso()).map(x=>check(x,`${esc(x.time)} ${esc(x.t)}`)).join(''))};
+let armed=null,busy=false;
+document.addEventListener('click',e=>{const b=e.target.closest('.x,[data-wipe]');if(!b||armed===b)return;e.stopPropagation();e.preventDefault();armed=b;const old=b.textContent;b.textContent='Tap again to delete';setTimeout(()=>{b.textContent=old;if(armed===b)armed=null},3000)},true);
+async function wipe(){for(const id of Object.keys(items)){delete items[id];if(db)await db.doc(base+id).delete()}
+ ['sf2','studyflow'].forEach(k=>localStorage.removeItem(k));indexedDB.deleteDatabase('sffiles')}
+async function restore(text){if(text.length>1e6)throw 0;const a=JSON.parse(text);if(!Array.isArray(a)||a.length>2000)throw 0;const ok=a.map(clean);if(ok.includes(null))throw 0;
+ for(const o of ok){items[o.id]=o;if(db)await db.doc(base+o.id).set({...o})}if(!db)local()}
+document.addEventListener('click',async e=>{const d=e.target.dataset;if(!ready||busy)return;
+ if('gen' in d){const x=items[$('#pex').value],s=$('#psub').value,c=list('chap').filter(c=>c.s==s&&!c.done).map(c=>s+': '+c.t);schedule(c.length?c:[s+': revision'],plus(x.d,-1))}
+ if('catch' in d){const late=list('task').filter(x=>!x.done&&x.d<iso()).map(x=>'Catch up: '+x.t).filter(t=>!list('plan').some(p=>p.t==t&&p.d>=iso()&&!p.done));late.length?schedule(late,plus(iso(),7)):ring('Nothing new to catch up')}
+ if('import' in d||'wipe' in d){busy=true;try{if('wipe' in d){await wipe();ring('All your data was deleted')}else{const t=$('#bk').value.trim();await restore(t.startsWith('SF1.')?await unseal(t,$('#bpw').value):t);ring('Backup restored')}}catch(x){ring('wipe' in d?'Could not delete everything. Try again.':'This backup is not valid or could not be saved')}busy=false;render()}});
+const HI={Home:'होम',Timetable:'समय-सारणी',Alarms:'अलार्म',Homework:'होमवर्क',Exams:'परीक्षा',Timer:'टाइमर',Notes:'नोट्स',Progress:'प्रगति',Chapters:'अध्याय',Questions:'सवाल','Remember Me':'याद रखें',Flashcards:'फ़्लैशकार्ड',Quiz:'क्विज़',Files:'फ़ाइलें',Routine:'दिनचर्या',Plan:'योजना',Backup:'बैकअप','Light / dark':'लाइट / डार्क',Add:'जोड़ें','Save note':'नोट सेव करें','Save question':'सवाल सेव करें','Add chapter':'अध्याय जोड़ें','Add subject':'विषय जोड़ें','Make plan':'योजना बनाएँ',Restore:'वापस लाएँ',Badges:'बैज','Daily routine':'रोज़ की दिनचर्या','Today’s timetable':'आज का timetable','Today’s goals':'आज के लक्ष्य','Upcoming tests':'आने वाले test','Study plan':'पढ़ाई की योजना','Delete all my data':'मेरा सारा data मिटाओ'};
+let lang='en';try{lang=localStorage.getItem('sflang')||'en'}catch(e){}
+document.addEventListener('click',e=>{if('lang' in e.target.dataset){lang=lang=='en'?'hi':'en';try{localStorage.setItem('sflang',lang)}catch(x){}$('#main').innerHTML='';render()}});
+const draw2=render;
+render=function(){draw2();$('#nav').insertAdjacentHTML('beforeend',`<button data-lang>${lang=='en'?'हिंदी':'English'}</button>`);if(lang=='hi')document.querySelectorAll('nav button,h2,form>button,.card>button').forEach(x=>{if(!x.children.length&&Object.hasOwn(HI,x.textContent))x.textContent=HI[x.textContent]});document.querySelectorAll('#main input:not([type=date]):not([type=time]):not([type=file]),#main textarea:not(#bk)').forEach(x=>x.maxLength=2000)};
+function render(){
+ $('#nav').innerHTML=Object.keys(pages).map(p=>`<button data-page="${p}" class="${p==page?'on':''}">${p}</button>`).join('')+'<button data-theme-btn>Light / dark</button>';
+ if(page=='Timer'&&$('#clock'))return;
+ const m=$('#main'),old=[...m.querySelectorAll('form input,form textarea,form select')].map(e=>e.value),was=m.dataset.page;
+ m.innerHTML=pages[page]()+`<p><small>${status}</small></p>`;m.dataset.page=page;
+ if(was==page)m.querySelectorAll('form input,form textarea,form select').forEach((e,i)=>{if(old[i])e.value=old[i]});
+ paint();
+}
+document.addEventListener('submit',e=>{e.preventDefault();if(!ready)return;const k=e.target.dataset.k,o={k,...Object.fromEntries(new FormData(e.target))};if(k=='goal')o.d=iso();if(k=='note'&&edit){o.id=edit;edit=null}e.target.reset();put(o)});
+document.addEventListener('click',e=>{const d=e.target.dataset;
+ if(d.page){page=d.page;edit=null;$('#main').innerHTML='';render()}
+ if('themeBtn' in d){const r=document.documentElement,dark=r.dataset.theme?r.dataset.theme=='dark':matchMedia('(prefers-color-scheme:dark)').matches;r.dataset.theme=dark?'light':'dark';try{localStorage.setItem('sftheme',r.dataset.theme)}catch(x){}}
+ if(d.del)drop(d.del);
+ if(d.edit){edit=d.edit;$('#main').innerHTML='';render();scrollTo(0,0)}
+ if(e.target.id=='go'){if(end){rest=Math.round((end-Date.now())/1000);end=0}else{end=Date.now()+(rest||$('#len').value*60)*1000}paint()}
+});
+document.addEventListener('change',e=>{const id=e.target.dataset.check;if(id){const done=e.target.checked;put({...items[id],done});if(done)studied()}if(e.target.id=='len'){rest=0;end=0;paint()}});
+let end=0,rest=0,rang='',len=25,sub='';
+function paint(){const c=$('#clock');if(!c)return;const s=end?Math.max(0,Math.round((end-Date.now())/1000)):rest||$('#len').value*60;c.textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
+function ring(text){const a=$('#alert');a.hidden=false;a.textContent='⏰ '+text+' (tap to close)';a.onclick=()=>a.hidden=true;try{const c=new AudioContext(),o=c.createOscillator();o.connect(c.destination);o.start();o.stop(c.currentTime+1)}catch(e){}}
+setInterval(()=>{
+ if($('#len')){len=+$('#len').value;sub=$('#sub').value}
+ paint();
+ if(end&&Date.now()>=end){end=0;rest=0;if(len>5){const day=studied();put({...day,m:{...day.m,[sub]:(day.m[sub]||0)+len}})}ring('Focus time finished')}
+ const now=new Date().toTimeString().slice(0,5),key=iso()+now;
+ if(rang!=key){const a=list('alarm').filter(x=>x.time==now);if(a.length){rang=key;ring(a.map(x=>x.t).join(', '))}}
+},500);
+function carryOver(){let o;try{o=JSON.parse(localStorage.getItem('studyflow'))}catch(e){}if(!o)return;
+ (o.tasks||[]).forEach(x=>put({...x,id:'t'+x.id,k:'task'}));(o.week||[]).forEach(x=>put({...x,id:'w'+x.id,k:'slot'}));(o.exams||[]).forEach(x=>put({...x,id:'e'+x.id,k:'exam'}));
+ Object.entries(o.notes||{}).forEach(([s,body],i)=>body&&put({id:'n'+i,k:'note',t:s,body}))}
+function deviceOnly(){db=null;try{items=JSON.parse(localStorage.getItem('sf2'))||{}}catch(e){}ready=true;status='Saved on this device only (database unavailable).';if(!Object.keys(items).length)carryOver();render()}
+async function start(){
+ try{const d=window.claude&&await claude.use('db'),u=d&&await claude.use('user'),id=u&&await u.id();if(!id)return deviceOnly();
+  db=d;base='data/users/'+id+'/';let first=true;
+  db.collection('data/users/'+id).onSnapshot(s=>{if(first&&s.metadata?.fromCache&&!s.docs.length)return;items={};s.docs.forEach(x=>{const v={...x.data()};items[v.id]=v});ready=true;status='Saved privately to your database.';if(first){first=false;if(!s.docs.length)carryOver()}render()},()=>{status='Could not load your data. Please reopen the page.';render()});
+ }catch(e){deviceOnly()}
+}
+try{const t=localStorage.getItem('sftheme');if(t)document.documentElement.dataset.theme=t}catch(e){}
+const b64=u=>{let s='';u.forEach(c=>s+=String.fromCharCode(c));return btoa(s)};
+const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const derive=async(pw,salt)=>new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt,iterations:310000},await crypto.subtle.importKey('raw',new TextEncoder().encode(pw),'PBKDF2',false,['deriveBits']),256));
+const aes=async(pw,salt)=>crypto.subtle.importKey('raw',await derive(pw,salt),'AES-GCM',false,['encrypt','decrypt']);
+async function seal(text,pw){const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},await aes(pw,salt),new TextEncoder().encode(text)));return 'SF1.'+b64(new Uint8Array([...salt,...iv,...ct]))}
+async function unseal(s,pw){const u=unb64(s.trim().slice(4));return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:u.slice(16,28)},await aes(pw,u.slice(0,16)),u.slice(28)))}
+const getJ=k=>{try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}};
+const lockBox=document.createElement('div');lockBox.hidden=true;lockBox.className='card';
+lockBox.innerHTML='<h2>🔒 StudyFlow</h2><input id="pin" type="password" inputmode="numeric" maxlength="8" placeholder="PIN" aria-label="PIN"> <button id="open">Unlock</button><p id="pmsg" aria-live="polite"></p><button class="x" data-wipe id="forgot">Forgot PIN: delete all data</button>';
+document.body.prepend(lockBox);
+const locked=on=>{lockBox.hidden=!on;['#nav','#main'].forEach(s=>$(s).style.display=on?'none':'')};
+if(getJ('sfpin'))locked(true);
+$('#open').onclick=async()=>{const p=getJ('sfpin'),t=getJ('sftries')||{n:0,until:0},m=$('#pmsg');if(!p)return locked(false);if(Date.now()<t.until)return m.textContent='Wait 30 seconds and try again.';
+ const ok=b64(await derive($('#pin').value,unb64(p.salt)))==p.hash;$('#pin').value='';
+ if(ok){localStorage.removeItem('sftries');m.textContent='';return locked(false)}
+ t.n++;if(t.n>=5){t.n=0;t.until=Date.now()+30000}localStorage.setItem('sftries',JSON.stringify(t));m.textContent='Wrong PIN.'};
+$('#forgot').addEventListener('click',async()=>{if(!ready)return;try{await wipe();localStorage.removeItem('sfpin');localStorage.removeItem('sftries');locked(false);render()}catch(e){$('#pmsg').textContent='Could not delete. Try again.'}});
+let away=0;document.addEventListener('visibilitychange',()=>{if(document.hidden)away=Date.now();else if(getJ('sfpin')&&away&&Date.now()-away>60000)locked(true)});
+document.addEventListener('click',async e=>{const d=e.target.dataset;
+ if('export' in d){const pw=$('#bpw').value;if(pw.length<8)return ring('Backup password needs at least 8 characters');$('#bk').value=await seal(JSON.stringify(Object.values(items)),pw)}
+ if('setpin' in d){const v=$('#newpin').value;if(!/^\d{4,8}$/.test(v))return ring('PIN must be 4 to 8 digits');const salt=crypto.getRandomValues(new Uint8Array(16));try{localStorage.setItem('sfpin',JSON.stringify({salt:b64(salt),hash:b64(await derive(v,salt))}));$('#newpin').value='';ring('PIN lock is on')}catch(x){ring('This browser cannot save a PIN')}}
+ if('nopin' in d){localStorage.removeItem('sfpin');ring('PIN lock is off')}
+ if('locknow' in d){getJ('sfpin')?locked(true):ring('Set a PIN first')}});
+render();start();
+</script>
+</body>
+</html>
